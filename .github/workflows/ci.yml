@@ -16,6 +16,7 @@ jobs:
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-26-intel, macos-latest, ubuntu-latest, ubuntu-26.04-arm, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
@@ -28,12 +29,14 @@ jobs:
         run: cargo --version --verbose
       - name: Update rust
         run: rustup update stable
-      - uses: actions/cache@v5
+      - name: Cache
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
-          key: server-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+            target
+          key: cce-ci-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - if: runner.os == 'Linux'
         name: Install additional packages
         run: sudo apt update && sudo apt install -y libudev-dev

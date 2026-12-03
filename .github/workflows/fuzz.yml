@@ -7,7 +7,7 @@ on:
         branches: [ "main" ]
     workflow_dispatch:
     schedule:
-        - cron: '0 2 * * *'
+        - cron: '40 1 * * *'
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,20 +21,46 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                target: [fuzzer_encdec, fuzzer_chunk_encdec, fuzzer_split]
+              target: [fuzzer_encdec, fuzzer_chunk_encdec, fuzzer_split]
 
         steps:
             - name: Checkout
               uses: actions/checkout@v6
+            - name: Cache
+              uses: actions/cache@v6
+              with:
+                path: |
+                  ~/.cargo/bin/
+                  ~/.cargo/registry/index/
+                  ~/.cargo/registry/cache/
+                  fuzz/target/
+                  fuzz/corpus/${{ matrix.target }}/
+                key: cce-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.run_id }}
+                restore-keys: |
+                  cce-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}-
+                  cce-${{ matrix.target }}- 
             - name: Use nightly rust
               run: rustup override set nightly              
             - name: Get rust version
               run: rustc --version --verbose
             - name: Get cargo version
               run: cargo --version --verbose
+            - name: Install additional packages for Linux
+              run: sudo apt update && sudo apt install -y libudev-dev
+            - name: Install fuzzer
+              run: |
+                if ! cargo fuzz -V >/dev/null 2>&1; then
+                  cargo install cargo-fuzz
+                fi
             - name: Run fuzzer 
               run: |
-                # Run for 60s on PRs, 10 minutes on scheduled runs
+                # Run for 60s on PRs/Pushes, 10 minutes on scheduled runs
                 DURATION=${{ github.event_name == 'schedule' && '600' || '60' }} 
-                cargo fuzz run ${{ matrix.target }} -- -max_total_time=$DURATION
-                
+                cargo fuzz run ${{ matrix.target }} -- -max_total_time=$DURATION -fork=$(nproc)
+            - name: Upload crashes
+              if: failure()
+              uses: actions/upload-artifact@v7
+              with:
+                name: crashes-${{ matrix.target }}
+                path: fuzz/artifacts/${{ matrix.target }}/crash-*
+                if-no-files-found: ignore
