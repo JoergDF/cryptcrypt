@@ -33,6 +33,7 @@ jobs:
                   ~/.cargo/bin/
                   ~/.cargo/registry/index/
                   ~/.cargo/registry/cache/
+                  target/
                   fuzz/target/
                   fuzz/corpus/${{ matrix.target }}/
                 key: cce-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.run_id }}
