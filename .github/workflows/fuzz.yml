@@ -41,7 +41,7 @@ jobs:
                   cce-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}-
                   cce-${{ matrix.target }}- 
             - name: Use nightly rust
-              run: rustup override set nightly              
+              run: rustup override set nightly-2026-12-07            
             - name: Get rust version
               run: rustc --version --verbose
             - name: Get cargo version
