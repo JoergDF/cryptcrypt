@@ -359,7 +359,8 @@ impl Decryption {
         Ok((file_format_version, enc_header_params))
     }
 
-    /// Decrypts a file encrypted with dual-layer encryption (AES-256-GCM-SIV + ChaCha20).
+    /// Decrypts one or more files encrypted with dual-layer encryption
+    /// (AES-256-GCM-SIV + ChaCha20).
     ///
     /// The input must end in `.cce` or `.c00` and contains:
     /// - a short unencrypted header with salts for the password and header keys,
@@ -368,12 +369,13 @@ impl Decryption {
     ///
     /// The function validates the format version, derives the required keys from the
     /// password and optional key material, decrypts the body in chunks, and writes the
-    /// result to the output directory or to a reconstructed file path. When compression
-    /// is enabled, it reassembles the compressed fragments and decompresses them before
-    /// writing.
+    /// result to the output directory or to a reconstructed file path. It can retrieve
+    /// an hmac-secret from a USB security key when required by the header. When
+    /// compression is enabled, it reassembles the compressed fragments and decompresses
+    /// them before writing.
     /// 
     /// # Arguments
-    /// - `filepath_in`: Path to encrypted input file (must end with `.cce` or `.c00`)
+    /// - `filepaths_in`: Paths to encrypted input files (must end with `.cce` or `.c00`)
     /// - `dirpath_out`: Option path to an output directory. If `None`, the current working directory is used.
     /// - `keyfilepath`: Optional path to an additional key file
     /// - `verbose`: Verbose output
@@ -381,126 +383,140 @@ impl Decryption {
     ///
     /// # Returns
     /// - `Ok(())` on successful decryption
-    /// - `Err` for invalid extensions, missing required key material, unsupported format versions, 
-    ///   corrupted headers or payloads, and any I/O or write failure.
-    pub fn decrypt(filepath_in: &PathBuf, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, verbose: bool, list_archive: bool) -> Result<()> {
-        if filepath_in.is_dir() {
-            return Err("Cannot decrypt a directory".into());
-        }
-
-        let mut filepath_out = PathBuf::from(filepath_in.file_name().unwrap());
-        if filepath_in.extension() == Some(std::ffi::OsStr::new(ENCRYPTED_FILE_EXT)) ||
-           filepath_in.extension() == Some(std::ffi::OsStr::new(SPLIT_ENC_FILE_EXT)) {
-            // remove encrypted-file-extension
-            filepath_out.set_extension("");
-        } else {
-            return Err(format!("Invalid filename, it does not end with .{ENCRYPTED_FILE_EXT} or .{SPLIT_ENC_FILE_EXT}").into())
-        }
-
-        // set read parameters
-        let mut read_input = Box::new( 
-            ReadInput::new(
-                filepath_in, 
-                CHUNK_SIZE + CHA_NONCE_SIZE + CHA_TAG_SIZE + AES_NONCE_SIZE + AES_TAG_SIZE, 
-                HEADER_SIZE as u64
-            )? 
-        );
-
-        // read file header
-        let mut header = vec![0u8; HEADER_SIZE];
-        read_input.read_files(&mut header)?;
-
-        // get salts of first, unencrypted part of header
-        let (salt_header_pw, salt_header_enc) = Self::get_unencrypted_header_items(&mut header);
-
-        // get password and cipher structs for encrypted part of header
+    /// - `Err` for invalid extensions, missing or mismatched key material, unsupported
+    ///   format versions, failed USB-key interaction, corrupted headers or payloads,
+    ///   and any I/O or write failure.
+    pub fn decrypt(filepaths_in: &Vec<PathBuf>, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, verbose: bool, list_archive: bool) -> Result<()> {
         let mut key_builder = KeyBuilder::new(false);
-        let (cipher_header_cha, cipher_header_aes) = key_builder.get_password_and_create_header_ciphers(&salt_header_pw, &salt_header_enc)?;
 
-        // decrypt second part of header
-        let (file_format_version, enc_header_params) = Self::get_encrypted_header_items(&mut header, &cipher_header_cha, &cipher_header_aes)?;
-
-        // check format version
-        if file_format_version != FILE_FORMAT_VERSION {
-            return Err(format!(
-                "This input file format (v{file_format_version}) cannot be decoded with this app version. It requires file format v{FILE_FORMAT_VERSION}."
-            ).into());
+        // ask for password before read/create keyfile, hence execution would be stopped before useless password is entered
+        if let Some(keyfile) = keyfilepath {
+            key_builder.read_and_hash_keyfile(keyfile)?;
         }
 
-        // check if a keyfile is required and provided by user
-        if enc_header_params.keyfile && keyfilepath.is_none() {
-            return Err("Keyfile must be specified".into());
-        } else if !enc_header_params.keyfile && keyfilepath.is_some() {
-            return Err("Keyfile not required".into());
-        } else if let Some(keyfile) = keyfilepath && !keyfile.try_exists()? {
-            return Err("Keyfile does not exist".into());
-        }
+        // password entry
+        key_builder.get_password_from_user()?;
 
-        // check for usb key/FIFO authenticator
-        if let Some(cred_id_fifo) = enc_header_params.credential_id_fido {
-            // usb key was used
-            assert!(enc_header_params.usb_key && enc_header_params.salt_body_fido.is_some() && key_builder.credential_id_fido.is_none());
-            key_builder.credential_id_fido = Some(cred_id_fifo.to_vec());
-        }
-
-        let (cipher_body_cha, cipher_body_aes) = key_builder.create_body_ciphers(enc_header_params.salt_body_pw, enc_header_params.salt_body_enc, keyfilepath, enc_header_params.salt_body_fido)?;
-
-        // use output directory path ot current working directory
-        let output_dir =
-        if let Some(dir_out) = dirpath_out {
-            // create user-specified output directory, if it is not an archive or archive is not just listed (and directory is missing)
-            if ((enc_header_params.archive && !list_archive) || !enc_header_params.archive) && !dir_out.exists() {
-                fs::create_dir_all(dir_out)?;
+        // loop over all input files
+        for filepath_in in filepaths_in {
+            if filepath_in.is_dir() {
+                return Err("Cannot decrypt a directory".into());
             }
-            // canonicalize directory, as relative output path elements like ".." might not be resolved
-            // in list mode, directory might not exist
-            if dir_out.exists() {
-                dir_out.canonicalize()?
+
+            let mut filepath_out = PathBuf::from(filepath_in.file_name().unwrap());
+            if filepath_in.extension() == Some(std::ffi::OsStr::new(ENCRYPTED_FILE_EXT)) ||
+            filepath_in.extension() == Some(std::ffi::OsStr::new(SPLIT_ENC_FILE_EXT)) {
+                // remove encrypted-file-extension
+                filepath_out.set_extension("");
             } else {
-                dir_out.to_path_buf()
+                return Err(format!("Invalid filename, it does not end with .{ENCRYPTED_FILE_EXT} or .{SPLIT_ENC_FILE_EXT}").into())
             }
-        } else {
-            env::current_dir()?
-        };
 
-        filepath_out = output_dir.join(filepath_out);
+            // set read parameters
+            let mut read_input = Box::new( 
+                ReadInput::new(
+                    filepath_in, 
+                    CHUNK_SIZE + CHA_NONCE_SIZE + CHA_TAG_SIZE + AES_NONCE_SIZE + AES_TAG_SIZE, 
+                    HEADER_SIZE as u64
+                )? 
+            );
 
-        if verbose {
-            println!("--------------------------");
-            println!("File format version: {}", file_format_version);
-            println!("Keyfile:             {}", enc_header_params.keyfile);
-            println!("USB security key:    {}", enc_header_params.usb_key);
-            println!("Compression:         {}", enc_header_params.compress);
-            println!("Archive:             {}", enc_header_params.archive);
-            println!("--------------------------");
-            if enc_header_params.archive {
-                println!("Archive file is extracted to directory {}", output_dir.display());
+            // read file header
+            let mut header = vec![0u8; HEADER_SIZE];
+            read_input.read_files(&mut header)?;
+
+            // get salts of first, unencrypted part of header
+            let (salt_header_pw, salt_header_enc) = Self::get_unencrypted_header_items(&mut header);
+
+            // get password and cipher structs for encrypted part of header
+            let (cipher_header_cha, cipher_header_aes) = key_builder.create_header_ciphers(&salt_header_pw, &salt_header_enc)?;
+
+            // decrypt second part of header
+            let (file_format_version, enc_header_params) = Self::get_encrypted_header_items(&mut header, &cipher_header_cha, &cipher_header_aes)?;
+
+            // check format version
+            if file_format_version != FILE_FORMAT_VERSION {
+                return Err(format!(
+                    "This input file format (v{file_format_version}) cannot be decoded with this app version. It requires file format v{FILE_FORMAT_VERSION}."
+                ).into());
+            }
+
+            // check if a keyfile is required and provided by user
+            if enc_header_params.keyfile && keyfilepath.is_none() {
+                return Err("Keyfile must be specified".into());
+            } else if !enc_header_params.keyfile && keyfilepath.is_some() {
+                return Err("Keyfile not required".into());
+            } else if let Some(keyfile) = keyfilepath && !keyfile.try_exists()? {
+                return Err("Keyfile does not exist".into());
+            }
+           
+            // check for usb key/FIFO authenticator
+            if enc_header_params.usb_key { 
+                assert!(enc_header_params.salt_body_fido.is_some() && enc_header_params.credential_id_fido.is_some());
+                key_builder.usb_fido(enc_header_params.salt_body_fido.unwrap(), enc_header_params.credential_id_fido)?;
+            }
+
+            let (cipher_body_cha, cipher_body_aes) = key_builder.create_body_ciphers(
+                enc_header_params.salt_body_pw, 
+                enc_header_params.salt_body_enc
+            )?;
+
+            // use output directory path of current working directory
+            let output_dir =
+            if let Some(dir_out) = dirpath_out {
+                // create user-specified output directory, if it is not an archive or archive is not just listed (and directory is missing)
+                if ((enc_header_params.archive && !list_archive) || !enc_header_params.archive) && !dir_out.exists() {
+                    fs::create_dir_all(dir_out)?;
+                }
+                // canonicalize directory, as relative output path elements like ".." might not be resolved
+                // in list mode, directory might not exist
+                if dir_out.exists() {
+                    dir_out.canonicalize()?
+                } else {
+                    dir_out.to_path_buf()
+                }
             } else {
-                println!("Output is written to file {}", filepath_out.display());
+                env::current_dir()?
+            };
+
+            filepath_out = output_dir.join(filepath_out);
+
+            if verbose {
+                println!("--------------------------");
+                println!("File format version: {}", file_format_version);
+                println!("Keyfile:             {}", enc_header_params.keyfile);
+                println!("USB security key:    {}", enc_header_params.usb_key);
+                println!("Compression:         {}", enc_header_params.compress);
+                println!("Archive:             {}", enc_header_params.archive);
+                println!("--------------------------");
+                if enc_header_params.archive {
+                    println!("Archive file is extracted to directory {}", output_dir.display());
+                } else {
+                    println!("Output is written to file {}", filepath_out.display());
+                }
             }
+
+            // set write parameters and create output file
+            let write_output: Box<dyn WriteFiles + Send + 'static> = if enc_header_params.archive {
+                // convert relative path elements to absolute ones (looks better for verbose print)
+                // in list mode, directory might not exist
+                let dirpath_out_absolute = dirpath_out.map(|p| 
+                    if p.exists() { p.canonicalize() } else { Ok(p.to_path_buf()) }
+                ).transpose()?;         
+                Box::new( ArchiveWrite::new(dirpath_out_absolute, verbose, list_archive) )
+            } else {
+                Box::new( WriteOutput::new(filepath_out, vec![], false)? )
+            };
+
+            let crypt_cfg = CryptConfig {
+                cipher_cha: cipher_body_cha, 
+                cipher_aes: cipher_body_aes, 
+                compress: enc_header_params.compress, 
+                more_associated_data: enc_header_params.file_id.to_vec()
+            }; 
+            let crypt_io = CryptIo::new(enc_header_params.archive && (verbose || list_archive));
+            crypt_io.io_chunks(&crypt_cfg, Self::decrypt_pipe, read_input, write_output)?;
         }
-
-        // set write parameters and create output file
-        let write_output: Box<dyn WriteFiles + Send + 'static> = if enc_header_params.archive {
-            // convert relative path elements to absolute ones (looks better for verbose print)
-            // in list mode, directory might not exist
-            let dirpath_out_absolute = dirpath_out.map(|p| 
-                if p.exists() { p.canonicalize() } else { Ok(p.to_path_buf()) }
-            ).transpose()?;         
-            Box::new( ArchiveWrite::new(dirpath_out_absolute, verbose, list_archive) )
-        } else {
-            Box::new( WriteOutput::new(filepath_out, vec![], false)? )
-        };
-
-        let crypt_cfg = CryptConfig {
-            cipher_cha: cipher_body_cha, 
-            cipher_aes: cipher_body_aes, 
-            compress: enc_header_params.compress, 
-            more_associated_data: enc_header_params.file_id.to_vec()
-        }; 
-        let crypt_io = CryptIo::new(enc_header_params.archive && (verbose || list_archive));
-        crypt_io.io_chunks(&crypt_cfg, Self::decrypt_pipe, read_input, write_output)?;
-
         Ok(())
     }
 }
@@ -535,11 +551,11 @@ mod tests {
         let filepath_in = path::absolute(PathBuf::from("test_dec.cce")).unwrap();
         let data = vec![0xa5; HEADER_SIZE + CHA_NONCE_SIZE + CHA_TAG_SIZE + AES_NONCE_SIZE + AES_TAG_SIZE - 1];
         fs::write(&filepath_in, &data).unwrap();
-        assert!(Decryption::decrypt(&filepath_in, None, None, false, false).is_err());
+        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, false, false).is_err());
 
         // empty .cce-file
         fs::write(&filepath_in, []).unwrap();
-        assert!(Decryption::decrypt(&filepath_in, None, None, false, false).is_err());
+        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, false, false).is_err());
 
         // cleanup
         let _ = fs::remove_file(&filepath_in);

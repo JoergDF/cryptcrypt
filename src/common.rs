@@ -88,6 +88,10 @@ pub struct KeyBuilder {
     argon2_params: argon2::Params,
     /// FIDO2 credential ID used to request the authenticator's hmac-secret.
     pub credential_id_fido: Option<Vec<u8>>,
+    /// FIDO2 hmac-secret returned by USB key, concatenated with password
+    hmac_secret_fido: Option<CryptMemory>,
+    /// Hash of keyfile, concatenated with password
+    keyfile_hash: Option<CryptMemory>,
 }
 
 impl KeyBuilder {
@@ -112,8 +116,8 @@ impl KeyBuilder {
     ///
     /// # Returns
     /// - `Err` if passwords don't match (when verify=true), I/O error or encryption error
-    fn get_password_from_user(&mut self) -> Result<()> {
-        let password = SecretString::from(
+    pub fn get_password_from_user(&mut self) -> Result<()> {
+        let mut password = SecretString::from(
             if cfg!(test) || cfg!(fuzzing) {
                 if !cfg!(fuzzing) { println!("!!! Test-password used !!!"); }
                 "abc123test".to_string()
@@ -123,7 +127,7 @@ impl KeyBuilder {
         );
 
         if self.verify_password {
-            let password_rep = SecretString::from( 
+            let mut password_rep = SecretString::from( 
                 if cfg!(test) || cfg!(fuzzing) {
                     "abc123test".to_string()
                 } else {
@@ -134,10 +138,12 @@ impl KeyBuilder {
             if password.expose_secret() != password_rep.expose_secret() {
                 return Err("Passwords do not match!".into());
             }
+            password_rep.zeroize();
         }
 
         self.password = CryptMemory::new(password.expose_secret().as_bytes())?;
-        
+        password.zeroize();
+
         Ok(())
     }
 
@@ -153,22 +159,22 @@ impl KeyBuilder {
         Ok(pin)
     }
 
-    /// Reads and hashes a key file using SHA3-512. If it does not exist, creates a random 64 MB key file 
-    /// and returns its hash.
+    /// Reads and hashes a key file using SHA3-512. If it does not exist, creates a random 64 MB key file.
     ///
     /// Opens the key file and reads it in chunks (up to MAX_KEYFILE_CHUNKS chunks of CHUNK_SIZE 
     /// bytes each, i.e. max. 64 MB), updating a SHA3-512 hasher with each chunk. If the file is smaller 
     /// than the chunk buffer, it stops reading when EOF is reached.
     /// If the key file does not exist, creates it and writes MAX_KEYFILE_CHUNKS random chunks into it, 
     /// updating a SHA3-512 hasher with each chunk. 
-    /// Returns the final hash as a 64-byte array. 
+    /// Encrypts the hash (a 64-byte array) and assigns it to self.keyfile_hash.
+    ///  
     /// # Arguments
     /// - `keyfilepath`: Path to the key file
     ///
     /// # Returns
-    /// - `Ok(hash)` containing the SHA3-512 hash
-    /// - `Err` if a file operation failed
-    fn read_and_hash_keyfile(keyfilepath: &PathBuf) -> Result<[u8; 64]> {
+    /// - `Ok(())` on success
+    /// - `Err` if a file operation or encryption failed
+    pub fn read_and_hash_keyfile(&mut self, keyfilepath: &PathBuf) -> Result<()> {
         let mut buf = vec![0u8; CHUNK_SIZE];
         let mut hasher = Sha3_512::new();
         
@@ -189,29 +195,37 @@ impl KeyBuilder {
                 f_out.write_all(&buf)?;
                 hasher.update(&buf);
             }
+            println!("Created new keyfile: {}", keyfilepath.display());
         }
 
-        let hash = hasher.finalize();
-        Ok(hash.into())
+        let mut hash = hasher.finalize();
+        self.keyfile_hash = Some(CryptMemory::new(&hash)?);
+        hash.zeroize();
+
+        Ok(())
     }
 
-    /// Retrieves an hmac-secret from the connected FIDO2 authenticator.
+    /// Retrieves an hmac-secret from the connected FIDO2 authenticator and
+    /// stores it in `self.hmac_secret_fido`.
     ///
     /// Requires exactly one authenticator with the hmac-secret extension,
-    /// enforced user verification, and a PIN. If no credential ID is stored,
-    /// retrieves a credential ID from authenticator and saves it 
-    /// in `self.credential_id_fido`.
+    /// enforced user verification, and a PIN. If `credential_id` is `None`,
+    /// registers a new credential with the authenticator and saves its
+    /// credential ID in `self.credential_id_fido`. Otherwise, uses the supplied
+    /// credential ID.
     ///
     /// # Arguments
     /// - `salt`: Salt supplied to the authenticator's hmac-secret extension
+    /// - `credential_id`: Optional credential ID to use for the assertion
     ///
     /// # Returns
-    /// - `Ok(secret)` containing the authenticator's hmac-secret
+    /// - `Ok(())` if the hmac-secret was retrieved and stored
     /// - `Err` if the authenticator is missing or unsupported, PIN input or
     ///   device interaction fails, or the credential response is invalid
-    fn usb_fido2_hmac_secret(&mut self, salt: &[u8])-> Result<SecretSlice<u8>> {
+    fn usb_fido2_hmac_secret(&mut self, salt: &[u8], credential_id: Option<Vec<u8>>) -> Result<()> {
         let rp_id = "cryptcrypt.cce";
-        
+        let mut credential_public_key = None;
+
         let devs = ctap_hid_fido2::get_fidokey_devices();
         if devs.is_empty() {
             return Err("FIDO authenticator missing".into());
@@ -239,8 +253,7 @@ impl KeyBuilder {
             return Err("PIN on FIDO authenticator not enabled".into())
         };
 
-        let mut credential_public_key = None;
-        if self.credential_id_fido.is_none() {
+        if credential_id.is_none() {
             // get credential ID
             println!("Registering USB security key...");
 
@@ -265,8 +278,10 @@ impl KeyBuilder {
                 return Err("FIDO authenticator connection error".into());
             }
 
-            self.credential_id_fido = Some(verify_result.credential_id);
             credential_public_key = Some(verify_result.credential_public_key);
+            self.credential_id_fido = Some(verify_result.credential_id);
+        } else {
+            self.credential_id_fido = credential_id;
         }
 
         println!("Requesting data from USB security key...");
@@ -291,9 +306,9 @@ impl KeyBuilder {
             .extensions
             .iter()
             .find(|it| matches!(it, AssertionExtension::HmacSecret(_)));
-        let hmac_secret =
+        self.hmac_secret_fido =
         if let Some(AssertionExtension::HmacSecret(Some(hmac_sec))) = find {
-            SecretSlice::from(Vec::from(hmac_sec))
+            Some(CryptMemory::new(hmac_sec)?)
         } else {
             return Err("FIDO authenticator connection error".into())
         };
@@ -305,7 +320,27 @@ impl KeyBuilder {
         
         println!("USB security key end");
 
-        Ok(hmac_secret)
+        Ok(())
+    }
+
+    /// Retrieves and caches an hmac-secret from a connected FIDO2 authenticator.
+    ///
+    /// If `self.hmac_secret_fido` is unset, delegates to
+    /// `usb_fido2_hmac_secret` to retrieve the secret and store it. Subsequent
+    /// calls return without interacting with the authenticator.
+    ///
+    /// # Arguments
+    /// - `salt`: Salt supplied to the authenticator's hmac-secret extension
+    /// - `credential_id`: Optional credential ID to use for the assertion
+    ///
+    /// # Returns
+    /// - `Ok(())` if the hmac-secret is already cached or was retrieved
+    /// - `Err` if retrieving the hmac-secret fails
+    pub fn usb_fido(&mut self, salt: &[u8], credential_id: Option<Vec<u8>>) -> Result<()> {
+        if self.hmac_secret_fido.is_none() {
+            self.usb_fido2_hmac_secret(salt, credential_id)?;
+        }
+        Ok(())
     }
 
     /// Derives output key material (OKM) using HKDF-SHA256.
@@ -331,9 +366,8 @@ impl KeyBuilder {
 
     /// Creates the encryption ciphers used for the file header.
     ///
-    /// Prompts for the password, derives a key with Argon2 using `salt_pw`,
-    /// then derives separate XChaCha20-Poly1305 and AES-256-GCM-SIV keys
-    /// with HKDF-SHA256 using `salt_enc`.
+    /// Derives a key with Argon2 using `salt_pw`, then derives separate 
+    /// XChaCha20-Poly1305 and AES-256-GCM-SIV keys with HKDF-SHA256 using `salt_enc`.
     ///
     /// # Arguments
     /// - `salt_pw`: Salt used for Argon2 password hashing
@@ -343,9 +377,7 @@ impl KeyBuilder {
     /// - `Ok((cipher_cha, cipher_aes))` containing the header encryption ciphers
     /// - `Err` if password input, password hashing, key derivation, or cipher
     ///   initialization fails
-    pub fn get_password_and_create_header_ciphers(&mut self, salt_pw: &[u8], salt_enc: &[u8]) -> Result<(XChaCha20Poly1305, Aes256GcmSiv)> {
-        self.get_password_from_user()?;
-
+    pub fn create_header_ciphers(&mut self, salt_pw: &[u8], salt_enc: &[u8]) -> Result<(XChaCha20Poly1305, Aes256GcmSiv)> {
         let mut key = SecretSlice::from(vec![0u8; KEY_SIZE]);
         let argon = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::default(), self.argon2_params.clone());
         argon.hash_password_into(&self.password.decrypt()?, salt_pw, key.expose_secret_mut())
@@ -363,7 +395,7 @@ impl KeyBuilder {
 
     /// Creates the encryption ciphers used for the file body.
     ///
-    /// Combines the password with any supplied key-file hash and FIDO2
+    /// Combines the password with any stored key-file hash and FIDO2
     /// hmac-secret, derives a key with Argon2 using `salt_pw`, then derives
     /// separate XChaCha20-Poly1305 and AES-256-GCM-SIV keys with HKDF-SHA256
     /// using `salt_enc`.
@@ -371,30 +403,22 @@ impl KeyBuilder {
     /// # Arguments
     /// - `salt_pw`: Salt used for Argon2 password hashing
     /// - `salt_enc`: Salt used for HKDF key derivation
-    /// - `keyfilepath`: Optional path to a key file; its hash is used
-    ///   as an additional key input
-    /// - `salt_fido`: Optional salt used to request an hmac-secret from the
-    ///   FIDO2 authenticator
     ///
     /// # Returns
     /// - `Ok((cipher_cha, cipher_aes))` containing the body encryption ciphers
-    /// - `Err` if key-file access, FIDO2 interaction, password hashing, key
-    ///   derivation, or cipher initialization fails
-    pub fn create_body_ciphers(&mut self, salt_pw: &[u8], salt_enc: &[u8], keyfilepath: Option<&PathBuf>, salt_fido: Option<&[u8]>) -> Result<(XChaCha20Poly1305, Aes256GcmSiv)> {
+    /// - `Err` if decrypting a stored secret, password hashing, key derivation,
+    ///   or cipher initialization fails
+    pub fn create_body_ciphers(&mut self, salt_pw: &[u8], salt_enc: &[u8]) -> Result<(XChaCha20Poly1305, Aes256GcmSiv)> {
         let mut pwd = Zeroizing::new(
             Vec::with_capacity(64 + 32 + self.password.cleartext_len)
         );
-        
-        if let Some(path) = keyfilepath {
-            pwd.extend(
-                Self::read_and_hash_keyfile(path)?
-            );
+
+        if let Some(ref mut keyfile_hash) = self.keyfile_hash {
+            pwd.extend(keyfile_hash.decrypt()?);
         }
-        
-        if let Some(salt) = salt_fido {
-            pwd.extend(
-                self.usb_fido2_hmac_secret(salt)?.expose_secret()
-            );
+
+        if let Some(ref mut hmac_secret) = self.hmac_secret_fido {
+            pwd.extend(hmac_secret.decrypt()?);
         }
         
         pwd.extend(self.password.decrypt()?);
@@ -403,7 +427,6 @@ impl KeyBuilder {
         let argon = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::default(), self.argon2_params.clone());
         argon.hash_password_into(&pwd, salt_pw, key.expose_secret_mut()).map_err(|_e| "Failed to hash password")?;
         pwd.zeroize();
-        self.password.zeroize();
 
         let key_cha = Self::key_derivation(&key, salt_enc, "body-xchacha20poly1305".as_bytes())?;
         let key_aes = Self::key_derivation(&key, salt_enc, "-body-aes-256-gcm-siv-".as_bytes())?;
@@ -467,24 +490,32 @@ mod tests {
         fs::write(&filepath_kf, data_kf).unwrap();
 
         // repeated read should return the same hash which should not be all zeros
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
+        let mut kb1 = KeyBuilder::new(false);
+        let mut kb2 = KeyBuilder::new(false);
+        kb1.read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_eq!(hash1, hash2);
         assert_ne!(hash1, [0u8; 64]);
 
         // empty file
         let data_kf = [];
         fs::write(&filepath_kf, data_kf).unwrap();
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_eq!(hash1, hash2);
         assert_ne!(hash1, [0u8; 64]);
 
         // big file
         let data_kf = vec![0xa5; MAX_KEYFILE_CHUNKS * CHUNK_SIZE];
         fs::write(&filepath_kf, data_kf).unwrap();
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_eq!(hash1, hash2);
         assert_ne!(hash1, [0u8; 64]);
         assert_eq!(hash1, [99, 156, 63, 99, 213, 86, 96, 27, 220, 11, 31, 10, 234, 101, 119, 139, 122, 
@@ -495,8 +526,10 @@ mod tests {
         // bigger-than-max file
         let data_kf = vec![0xa5; (MAX_KEYFILE_CHUNKS + 1) * CHUNK_SIZE];
         fs::write(&filepath_kf, data_kf).unwrap();
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();        
         assert_eq!(hash1, hash2);
         assert_ne!(hash1, [0u8; 64]);
         assert_eq!(hash1, [99, 156, 63, 99, 213, 86, 96, 27, 220, 11, 31, 10, 234, 101, 119, 139, 122, 
@@ -508,27 +541,33 @@ mod tests {
         let mut data_kf = vec![0; CHUNK_SIZE + 10];
         rand::rng().fill_bytes(&mut data_kf);
         fs::write(&filepath_kf, data_kf).unwrap();
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();   
         assert_eq!(hash1, hash2);
         assert_ne!(hash1, [0u8; 64]);
 
         // key files do not exist
-        let hash1 = KeyBuilder::read_and_hash_keyfile(&filepath_kf_miss1).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf_miss1).unwrap();
+        let hash1 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_ne!(hash1, [0u8; 64]);
         assert!(fs::exists(&filepath_kf_miss1).unwrap());
         assert_eq!(fs::metadata(&filepath_kf_miss1).unwrap().len(), (MAX_KEYFILE_CHUNKS * CHUNK_SIZE) as u64);
 
-        let hash2 = KeyBuilder::read_and_hash_keyfile(&filepath_kf_miss2).unwrap();
+        kb2.read_and_hash_keyfile(&filepath_kf_miss2).unwrap();
+        let hash2 = kb2.keyfile_hash.as_mut().unwrap().decrypt().unwrap();   
         assert_ne!(hash1, hash2);
         assert_ne!(hash2, [0u8; 64]);
         assert!(fs::exists(&filepath_kf_miss2).unwrap());
         assert_eq!(fs::metadata(&filepath_kf_miss2).unwrap().len(), (MAX_KEYFILE_CHUNKS * CHUNK_SIZE) as u64);
 
         // previously missing files
-        let hash3 = KeyBuilder::read_and_hash_keyfile(&filepath_kf_miss1).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf_miss1).unwrap();
+        let hash3 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_eq!(hash1, hash3);
-        let hash4 = KeyBuilder::read_and_hash_keyfile(&filepath_kf_miss2).unwrap();
+        kb1.read_and_hash_keyfile(&filepath_kf_miss2).unwrap();
+        let hash4 = kb1.keyfile_hash.as_mut().unwrap().decrypt().unwrap();
         assert_eq!(hash2, hash4);
 
         // cleanup
@@ -577,14 +616,14 @@ mod tests {
     }
 
     #[test]
-    fn test_get_password_and_create_header_ciphers() {
+    fn test_create_header_ciphers() {
         let salt_pw = [1u8; SALT_SIZE];
         let salt_enc = [2u8; SALT_SIZE];
 
         let mut kb = KeyBuilder::new(false);
+        kb.get_password_from_user().unwrap();
         let (cipher_cha, cipher_aes) = kb
-            .get_password_and_create_header_ciphers(&salt_pw, &salt_enc).unwrap();
-        assert_eq!(kb.password.decrypt().unwrap(), "abc123test".as_bytes());
+            .create_header_ciphers(&salt_pw, &salt_enc).unwrap();
 
         // both ciphers must be able to encrypt/decrypt a message
         let nonce_cha = [0u8; CHA_NONCE_SIZE];
@@ -601,8 +640,9 @@ mod tests {
 
         // changing the salt changes the derived key / ciphertext
         let mut kb2 = KeyBuilder::new(false);
+        kb2.get_password_from_user().unwrap();
         let (cipher_cha2, cipher_aes2) = kb2
-            .get_password_and_create_header_ciphers(&[9u8; SALT_SIZE], &salt_enc) .unwrap();
+            .create_header_ciphers(&[9u8; SALT_SIZE], &salt_enc) .unwrap();
 
         let ct_cha2 = cipher_cha2.encrypt(&nonce_cha.into(), plaintext.as_ref()).unwrap();
         let ct_aes2 = cipher_aes2.encrypt(&nonce_aes.into(), plaintext.as_ref()).unwrap();
@@ -616,12 +656,13 @@ mod tests {
         let salt_enc = [2u8; SALT_SIZE];
 
         let mut kb = KeyBuilder::new(false);
-        let _ = kb.get_password_and_create_header_ciphers(&salt_pw, &salt_enc).unwrap();
+        kb.get_password_from_user().unwrap();        
+        let _ = kb.create_header_ciphers(&salt_pw, &salt_enc).unwrap();
 
         let (cipher_cha, cipher_aes) = kb
-            .create_body_ciphers(&salt_pw, &salt_enc, None, None).unwrap();
+            .create_body_ciphers(&salt_pw, &salt_enc).unwrap();
 
-         // both ciphers must be able to encrypt/decrypt a message
+        // both ciphers must be able to encrypt/decrypt a message
         let nonce_cha = [0u8; CHA_NONCE_SIZE];
         let nonce_aes = [0u8; AES_NONCE_SIZE];
         let plaintext = b"body-data";
@@ -636,9 +677,10 @@ mod tests {
 
         // changing the salt changes the derived key / ciphertext
         let mut kb2 = KeyBuilder::new(false);
-        let _ = kb2.get_password_and_create_header_ciphers(&[9u8; SALT_SIZE], &salt_enc) .unwrap();
+        kb2.get_password_from_user().unwrap();
+        let _ = kb2.create_header_ciphers(&[9u8; SALT_SIZE], &salt_enc).unwrap();
         let (cipher_cha2, cipher_aes2) = kb2
-            .create_body_ciphers(&[9u8; SALT_SIZE], &salt_enc, None, None).unwrap();    
+            .create_body_ciphers(&[9u8; SALT_SIZE], &salt_enc).unwrap();    
 
         let ct_cha2 = cipher_cha2.encrypt(&nonce_cha.into(), plaintext.as_ref()).unwrap();
         let ct_aes2 = cipher_aes2.encrypt(&nonce_aes.into(), plaintext.as_ref()).unwrap();
@@ -650,9 +692,11 @@ mod tests {
         fs::write(&keyfile, vec![0xA5; 128]).unwrap();
 
         let mut kb = KeyBuilder::new(false);
-        let _ = kb.get_password_and_create_header_ciphers(&salt_pw, &salt_enc).unwrap();
+        kb.read_and_hash_keyfile(&keyfile).unwrap();
+        kb.get_password_from_user().unwrap();        
+        let _ = kb.create_header_ciphers(&salt_pw, &salt_enc).unwrap();
         let (cipher_cha3, cipher_aes3) = kb
-            .create_body_ciphers(&salt_pw, &salt_enc, Some(&keyfile), None).unwrap();
+            .create_body_ciphers(&salt_pw, &salt_enc).unwrap();
 
         let ct_cha3 = cipher_cha3.encrypt(&nonce_cha.into(), plaintext.as_ref()).unwrap();
         let pt_cha = cipher_cha3.decrypt(&nonce_cha.into(), ct_cha3.as_ref()).unwrap();

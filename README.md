@@ -43,20 +43,20 @@ you should encrypt the data again with another USB security key.
 ## Usage
 
 ```
-Application for encryption and decryption of file or directory.
+Application for encryption and decryption of files or directories.
 If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
 With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
 If a file ending in .c00 is decrypted, the whole split series will be read.
 
-Usage: cryptcrypt [OPTIONS] <FILE_OR_DIRECTORY>
+Usage: cryptcrypt [OPTIONS] <FILES_OR_DIRECTORIES>...
 
 Arguments:
-  <FILE_OR_DIRECTORY>  File that should be encrypted or decrypted. If a directory is given, its contents is archived and encrypted
+  <FILES_OR_DIRECTORIES>...  Files/directories to be encrypted or decrypted. Directories are archived/extracted
 
 Options:
-  -d, --decrypt            Decrypt file (with extension '.cce' or for split series '.c00')
+  -d, --decrypt            Decrypt input (with extension '.cce' or for split series '.c00')
   -k, --keyfile <KEYFILE>  Additional key file to supplement the password; if it does not exist, it is created
-  -l, --list-archive       List elements of an archive file, do not create its elements
+  -l, --list-archive       List elements of an archive, do not create its elements
   -o, --out-dir <OUT_DIR>  Output directory, it is created if it does not exist
   -s, --split <SPLIT>      Split encrypted data into pieces of binary byte sizes (e.g. 2g,3g,1g) [G|g|M|m|K|k]
   -u, --usb-key            Additional USB security key/FIDO authenticator to supplement the password, automatically detected on decryption
@@ -176,9 +176,9 @@ AAD contains: the file format version, the string "Aes", the file ID, the chunk 
 the output file.
 5. Repeat steps 1 through 4 until all input is processed.
 
-Keys, the password, the PIN, and the hmac-secret value are zeroized when they are no longer needed or when their memory is freed. Since the password may remain 
-in memory for a relatively long time before being used again (especially when a USB security key is used), it is temporarily encrypted using a randomly generated key. 
-These measures make it harder for an adversary to find sensitive information in a memory dump.
+Keys, the password, the PIN, and the hmac-secret value are zeroized when they are no longer needed or when their memory is freed. Since password, USB key's hmac-secret and 
+keyfile's hash may remain in memory for a relatively long time before being used (especially when a USB security key is used or there several input files/directories), 
+they are temporarily encrypted using a randomly generated key. These measures make it harder for an adversary to find sensitive information in a memory dump.
 
 ## License
 

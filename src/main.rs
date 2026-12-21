@@ -9,12 +9,12 @@ use cryptcrypt::Result;
 
 #[derive(Parser)]
 #[command(version, about, verbatim_doc_comment, long_about = None)]
-/// Application for encryption and decryption of file or directory.
+/// Application for encryption and decryption of files or directories.
 /// If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
 /// With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
 /// If a file ending in .c00 is decrypted, the whole split series will be read.
 struct Args {
-    /// Decrypt file (with extension '.cce' or for split series '.c00')
+    /// Decrypt input (with extension '.cce' or for split series '.c00')
     #[arg(short, long, default_value_t = false)]
     decrypt: bool,
 
@@ -23,7 +23,7 @@ struct Args {
     keyfile: Option<PathBuf>,
 
     #[arg(short, long, default_value_t = false)]
-    /// List elements of an archive file, do not create its elements
+    /// List elements of an archive, do not create its elements
     list_archive: bool,
 
     /// Output directory, it is created if it does not exist
@@ -47,9 +47,10 @@ struct Args {
     #[arg(short = 'z', long, default_value_t = false)]
     compress: bool,
 
-    /// File that should be encrypted or decrypted. 
-    /// If a directory is given, its contents is archived and encrypted.
-    file_or_directory: PathBuf,
+    /// Files/directories to be encrypted or decrypted. 
+    /// Directories are archived/extracted.
+    #[arg(required = true)]
+    files_or_directories: Vec<PathBuf>,
 }
 
 /// Main entry point for the cryptcrypt application.
@@ -76,14 +77,14 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let args = Args::parse();
 
-    let filepath = args.file_or_directory.canonicalize()?;
+    let filepaths: Vec<PathBuf> = args.files_or_directories.iter().map(|x| x.canonicalize()).collect::<std::io::Result<_>>()?;
     let keyfilepath = args.keyfile.map(path::absolute).transpose()?;
     let output_dir = args.out_dir.map(path::absolute).transpose()?;
 
     if args.decrypt {
-        Decryption::decrypt(&filepath, output_dir.as_ref(), keyfilepath.as_ref(), args.verbose, args.list_archive)?;
+        Decryption::decrypt(&filepaths, output_dir.as_ref(), keyfilepath.as_ref(), args.verbose, args.list_archive)?;
     } else {
-        Encryption::encrypt(&filepath, output_dir.as_ref(), keyfilepath.as_ref(), args.usb_key, args.compress, args.split, args.verbose)?;
+        Encryption::encrypt(&filepaths, output_dir.as_ref(), keyfilepath.as_ref(), args.usb_key, args.compress, &args.split, args.verbose)?;
     }
 
     Ok(())
