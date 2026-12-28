@@ -1,5 +1,4 @@
-use std::{fs::File, io::Write};
-use std::io::Read;
+use std::{fs::File, io::Read, io::Write, io};
 use std::path::PathBuf;
 use rpassword::prompt_password;
 use hkdf::Hkdf;
@@ -323,11 +322,32 @@ impl KeyBuilder {
         Ok(())
     }
 
+    /// Gets user confirmation if previous operation should be repeated.
+    /// 
+    /// # Returns
+    /// - Ok((true)) if user enters 'y', 'Y' or nothing
+    /// - Ok((false)) if user enters 'n' or 'N'
+    /// - Err() if io operation fails
+    fn user_confirmation() -> Result<bool>{
+        loop {
+            print!("Try again? [Y/n] ");
+            io::stdout().flush()?;
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
+            match input.trim().to_lowercase().as_str() {
+                "y" | "" => return Ok(true),
+                     "n" => return Ok(false),
+                       _ => println!("Please enter 'y' or 'n'."),
+            }
+        }
+    }
+
     /// Retrieves and caches an hmac-secret from a connected FIDO2 authenticator.
     ///
     /// If `self.hmac_secret_fido` is unset, delegates to
-    /// `usb_fido2_hmac_secret` to retrieve the secret and store it. Subsequent
-    /// calls return without interacting with the authenticator.
+    /// `usb_fido2_hmac_secret` to retrieve the secret and store it 
+    /// in `self.hmac_secret_fido` or an error is returned (e.g. USB security key 
+    /// is not connected), then user is asked about trying it again.
     ///
     /// # Arguments
     /// - `salt`: Salt supplied to the authenticator's hmac-secret extension
@@ -335,10 +355,20 @@ impl KeyBuilder {
     ///
     /// # Returns
     /// - `Ok(())` if the hmac-secret is already cached or was retrieved
-    /// - `Err` if retrieving the hmac-secret fails
+    /// - `Err` if user confirmation fails or user aborts
     pub fn usb_fido(&mut self, salt: &[u8], credential_id: Option<Vec<u8>>) -> Result<()> {
         if self.hmac_secret_fido.is_none() {
-            self.usb_fido2_hmac_secret(salt, credential_id)?;
+            loop {
+                match self.usb_fido2_hmac_secret(salt, credential_id.clone()) {
+                    Ok(()) => break,
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        if !Self::user_confirmation()? {
+                            return Err("User abort".into());
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
