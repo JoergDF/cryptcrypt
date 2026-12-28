@@ -538,13 +538,13 @@ impl Encryption {
     /// - `usb_key`: Use an additional USB security key
     /// - `compress`: Compress input file before encryption
     /// - `split`: List of output split sizes; if empty, output is not split.
-    /// - `verbose`: Verbose output
+    /// - `verbose_level`: Verbose level of output
     ///
     /// # Returns
     /// - `Ok(())` on successful encryption
     /// - `Err` if key-file access, password handling, FIDO2 interaction,
     ///   file operations, or encryption fails
-    pub fn encrypt(filepaths_in: &Vec<PathBuf>, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, usb_key: bool, compress: bool, split: &[u64], verbose: bool) -> Result<()> {
+    pub fn encrypt(filepaths_in: &Vec<PathBuf>, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, usb_key: bool, compress: bool, split: &[u64], verbose_level: u8) -> Result<()> {
         let mut key_builder = KeyBuilder::new(true);
         
         // ask for password before read/create keyfile, hence execution would be stopped before useless password is entered
@@ -588,7 +588,7 @@ impl Encryption {
             let (cipher_body_cha, cipher_body_aes) = key_builder.create_body_ciphers(&salt_body_pw, &salt_body_enc)?;
 
             // show verbose prints after password entry, like in decryption
-            if verbose {
+            if verbose_level == 2 {
                 println!("--------------------------");
                 println!("File format version: {}", FILE_FORMAT_VERSION);
                 println!("Keyfile:             {}", keyfilepath.is_some());
@@ -601,13 +601,13 @@ impl Encryption {
 
             let read_input: Box<dyn ReadChunk> = if build_archive {
                 // ask for password before archive threads are started and hence error messages of archive could occur
-                Box::new( ArchiveRead::new(filepath_in, &filepath_out, &strip_dir.unwrap(), verbose) ) 
+                Box::new( ArchiveRead::new(filepath_in, &filepath_out, &strip_dir.unwrap(), verbose_level == 2) ) 
             } else {
                 Box::new( ReadInput::new(filepath_in, CHUNK_SIZE, 0)? )
             };
             
             // set write parameters and create output file
-            let mut write_output = Box::new( WriteOutput::new(filepath_out, split.to_vec(), true)? );
+            let mut write_output = Box::new( WriteOutput::new(filepath_out, split.to_vec(), verbose_level >= 1)? );
 
             let file_id = Self::create_file_id()?;
 
@@ -626,13 +626,21 @@ impl Encryption {
             let header = Self::create_header(&salt_header_pw, &salt_header_enc, enc_header_params, &cipher_header_cha, &cipher_header_aes)?;
             write_output.write_files(&header)?;
 
+            // show progress indicator if
+            //   - archive: -v
+            //   - file:    -v, -vv
+            let show_progress_indication = if build_archive {
+                verbose_level == 1
+            } else {
+                verbose_level >= 1
+            };
             let crypt_cfg = CryptConfig {
                 cipher_cha: cipher_body_cha.clone(), 
                 cipher_aes: cipher_body_aes.clone(), 
                 compress, 
                 more_associated_data: file_id.to_vec()
-            }; 
-            let crypt_io = CryptIo::new(build_archive && verbose);
+            };
+            let crypt_io = CryptIo::new(show_progress_indication);
             crypt_io.io_chunks(&crypt_cfg, Self::encrypt_pipe, read_input, write_output)?;
         }
         Ok(())
@@ -1305,11 +1313,11 @@ mod tests {
         fs::write(&filepath_in[0], &data).unwrap();
 
         // encrypt, decrypt
-        Encryption::encrypt(&filepath_in, None, None, false, false, &[], false).unwrap();
+        Encryption::encrypt(&filepath_in, None, None, false, false, &[], 0).unwrap();
         assert!(filepath_out[0].exists());
         // encrypted file must be different than original data
         assert_ne!(data, fs::read(&filepath_out[0]).unwrap());
-        Decryption::decrypt(&filepath_out, None, None, false, false).unwrap();
+        Decryption::decrypt(&filepath_out, None, None, 0, false).unwrap();
 
         // read and compare decrypted file against backup
         let decrypt_data = fs::read(&filepath_in[0]).unwrap();
@@ -1318,27 +1326,27 @@ mod tests {
         // decrypt with keyfile should fail
         let filepath_kf = PathBuf::from("test_another_key.bin");
         fs::write(&filepath_kf, vec![0; 1024]).unwrap();
-        assert!(Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), false, false).is_err());
+        assert!(Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), 0, false).is_err());
 
         // with compression
         fs::write(&filepath_in[0], &data).unwrap();
-        Encryption::encrypt(&filepath_in, None, None, false, true, &[], false).unwrap();
-        Decryption::decrypt(&filepath_out, None, None, false, false).unwrap();
+        Encryption::encrypt(&filepath_in, None, None, false, true, &[], 0).unwrap();
+        Decryption::decrypt(&filepath_out, None, None, 0, false).unwrap();
         let decrypt_data = fs::read(&filepath_in[0]).unwrap();
         assert_eq!(data, decrypt_data[..]);
 
         // encrypt with output directory
         let out_enc_dir = path::absolute(PathBuf::from("test_cc_enc_dir")).unwrap();
-        Encryption::encrypt(&filepath_in, Some(&out_enc_dir), None, false, false, &[], false).unwrap();
+        Encryption::encrypt(&filepath_in, Some(&out_enc_dir), None, false, false, &[], 0).unwrap();
         assert!(&out_enc_dir.join(&filepath_out[0]).exists());
         // decrypt with output directory
         let out_dec_dir = path::absolute(PathBuf::from("test_cc_dec_dir")).unwrap();
-        Decryption::decrypt(&vec![out_enc_dir.join(&filepath_out[0])], Some(&out_dec_dir), None, false, false).unwrap();
+        Decryption::decrypt(&vec![out_enc_dir.join(&filepath_out[0])], Some(&out_dec_dir), None, 0, false).unwrap();
         assert!(&out_dec_dir.join(&filepath_in[0]).exists());
         let decrypt_data = fs::read(out_dec_dir.join(&filepath_in[0])).unwrap();
         assert_eq!(data, decrypt_data[..]);
         // decrypt with output directory and list-archive mode - shouldn't have any effect
-        Decryption::decrypt(&vec![out_enc_dir.join(&filepath_out[0])], Some(&out_dec_dir), None, false, true).unwrap();
+        Decryption::decrypt(&vec![out_enc_dir.join(&filepath_out[0])], Some(&out_dec_dir), None, 0, true).unwrap();
         assert!(&out_dec_dir.join(&filepath_in[0]).exists());
 
         // empty file
@@ -1346,10 +1354,10 @@ mod tests {
         let mut filepath_out_empty = filepath_in_empty.clone();
         filepath_out_empty[0].add_extension(ENCRYPTED_FILE_EXT);
         fs::write(&filepath_in_empty[0], vec![]).unwrap();
-        Encryption::encrypt(&filepath_in_empty, None, None, false, false, &[], false).unwrap();
+        Encryption::encrypt(&filepath_in_empty, None, None, false, false, &[], 0).unwrap();
         assert!(filepath_out_empty[0].exists());
         assert_eq!(fs::metadata(&filepath_out_empty[0]).unwrap().len(), (HEADER_SIZE + CHA_NONCE_SIZE + CHA_TAG_SIZE + AES_NONCE_SIZE + AES_TAG_SIZE) as u64);
-        Decryption::decrypt(&filepath_out_empty, None, None, false, false).unwrap();
+        Decryption::decrypt(&filepath_out_empty, None, None, 0, false).unwrap();
         assert_eq!(fs::metadata(&filepath_in_empty[0]).unwrap().len(), 0);
 
         // cleanup
@@ -1381,7 +1389,7 @@ mod tests {
         fs::write(&keyfile, [12; 256]).unwrap();
 
         // encrypt with keyfile and split output files into 2 parts
-        Encryption::encrypt(&files, None, Some(&keyfile), false, false, &[2*HEADER_SIZE as u64], false).unwrap();
+        Encryption::encrypt(&files, None, Some(&keyfile), false, false, &[2*HEADER_SIZE as u64], 0).unwrap();
         
         // verify keys are not reused: salts and encrypted headers of files must be different
         let e1 = fs::read(file1.with_added_extension(SPLIT_ENC_FILE_EXT)).unwrap();
@@ -1397,7 +1405,7 @@ mod tests {
         assert_eq!(e3.len(), 2*HEADER_SIZE);
 
         // decrypt split-files into a subdirectory
-        Decryption::decrypt(&files_enc, Some(&out_dec_dir), Some(&keyfile), false, false).unwrap();
+        Decryption::decrypt(&files_enc, Some(&out_dec_dir), Some(&keyfile), 0, false).unwrap();
         
         // verify decrypted data
         for (i, f) in files.iter().enumerate() {
@@ -1435,8 +1443,8 @@ mod tests {
         fs::create_dir(&dir2).unwrap();
         fs::write(dir2.join(&file4), vec![4; CHUNK_SIZE + 44]).unwrap();
 
-        Encryption::encrypt(&inputs, None, None, false, false, &[], false).unwrap();
-        Decryption::decrypt(&inputs_enc, Some(&out_dec_dir), None, false, false).unwrap();
+        Encryption::encrypt(&inputs, None, None, false, false, &[], 0).unwrap();
+        Decryption::decrypt(&inputs_enc, Some(&out_dec_dir), None, 0, false).unwrap();
         
         assert_eq!(fs::read(out_dec_dir.join(&file1)).unwrap(), vec![1; CHUNK_SIZE]);
         assert_eq!(fs::read(out_dec_dir.join(&dir1).join(&file2)).unwrap(), vec![2; CHUNK_SIZE + 22]);
@@ -1471,35 +1479,35 @@ mod tests {
         fs::write(&filepath_kf, &data_kf).unwrap();
 
         // use keyfile, encrypt, decrypt
-        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf), false, false, &[], false).unwrap();
-        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), false, false).unwrap();
+        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf), false, false, &[], 0).unwrap();
+        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), 0, false).unwrap();
 
         // read and compare decrypted file against original data
         let decrypt_data = fs::read(&filepath_in[0]).unwrap();
         assert_eq!(data, decrypt_data[..]);
 
         // decrypt without key file
-        assert!(Decryption::decrypt(&filepath_out, None, None, false, false).is_err());
+        assert!(Decryption::decrypt(&filepath_out, None, None, 0, false).is_err());
 
         // decrypt with non-existing key file
-        assert!(Decryption::decrypt(&filepath_out, None, Some(&filepath_kf_miss), false, false).is_err());
+        assert!(Decryption::decrypt(&filepath_out, None, Some(&filepath_kf_miss), 0, false).is_err());
         assert!(fs::exists(&filepath_kf_miss).unwrap());
         
         // encrypt with non-existing key file
-        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf_miss), false, false, &[], false).unwrap();
+        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf_miss), false, false, &[], 0).unwrap();
         assert!(fs::exists(&filepath_kf_miss).unwrap());
-        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf_miss), false, false).unwrap();
+        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf_miss), 0, false).unwrap();
 
         // input file does not exist
-        assert!(Encryption::encrypt(&vec![path::absolute(PathBuf::from("test_miss")).unwrap()], None, None, false, false, &[], false).is_err());
-        assert!(Decryption::decrypt(&vec![PathBuf::from("test_miss.cce")], None, None, false, false).is_err());
+        assert!(Encryption::encrypt(&vec![path::absolute(PathBuf::from("test_miss")).unwrap()], None, None, false, false, &[], 0).is_err());
+        assert!(Decryption::decrypt(&vec![PathBuf::from("test_miss.cce")], None, None, 0, false).is_err());
         assert!(!fs::exists("test_miss").unwrap());
         assert!(!fs::exists("test_miss.cce").unwrap());
 
         // with compression
         fs::write(&filepath_in[0], &data).unwrap();
-        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf), false, true, &[], false).unwrap();
-        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), false, false).unwrap();
+        Encryption::encrypt(&filepath_in, None, Some(&filepath_kf), false, true, &[], 0).unwrap();
+        Decryption::decrypt(&filepath_out, None, Some(&filepath_kf), 0, false).unwrap();
         let decrypt_data = fs::read(&filepath_in[0]).unwrap();
         assert_eq!(data, decrypt_data[..]);
 
@@ -1522,7 +1530,7 @@ mod tests {
         fs::write(&filepath_in, &data).unwrap();
 
         // encrypt and split output
-        Encryption::encrypt(&vec![filepath_in.clone()], None, None, false, false, &[1048576, 12], false).unwrap();
+        Encryption::encrypt(&vec![filepath_in.clone()], None, None, false, false, &[1048576, 12], 0).unwrap();
 
         // concatenate spilt output files
         let mut data_concat = fs::read("test_cc_split.bin.c00").unwrap();
@@ -1530,7 +1538,7 @@ mod tests {
         data_concat.extend(fs::read("test_cc_split.bin.c02").unwrap());
         fs::write(&filepath_out, &data_concat).unwrap();
 
-        Decryption::decrypt(&vec![filepath_out.clone()], None, None, false, false).unwrap();
+        Decryption::decrypt(&vec![filepath_out.clone()], None, None, 0, false).unwrap();
         // read and compare decrypted file against original data
         let decrypt_data = fs::read(&filepath_in).unwrap();
         assert_eq!(data, decrypt_data[..]);
@@ -1538,14 +1546,14 @@ mod tests {
         // concatenate files with decrypt
         let _ = fs::remove_file(&filepath_in);
         let _ = fs::remove_file(&filepath_out);
-        Decryption::decrypt(&vec![PathBuf::from("test_cc_split.bin.c00")], None, None, false, false).unwrap();
+        Decryption::decrypt(&vec![PathBuf::from("test_cc_split.bin.c00")], None, None, 0, false).unwrap();
         // read and compare decrypted file against original data
         let decrypt_data = fs::read(&filepath_in).unwrap();
         assert_eq!(data, decrypt_data[..]);
 
         // with compression
-        Encryption::encrypt(&vec![filepath_in.clone()], None, None, false, true, &[11, 12, 1024*100], false).unwrap();
-        Decryption::decrypt(&vec![PathBuf::from("test_cc_split.bin.c00")], None, None, false, false).unwrap();
+        Encryption::encrypt(&vec![filepath_in.clone()], None, None, false, true, &[11, 12, 1024*100], 0).unwrap();
+        Decryption::decrypt(&vec![PathBuf::from("test_cc_split.bin.c00")], None, None, 0, false).unwrap();
         let decrypt_data = fs::read(&filepath_in).unwrap();
         assert_eq!(data, decrypt_data[..]);
 
@@ -1595,7 +1603,7 @@ mod tests {
         fs::hard_link(&file2, &hardlink2).unwrap();
 
         // Build archive of directory and encrypt it
-        Encryption::encrypt(&vec![dir_path.canonicalize().unwrap()], None, None, false, false, &[], false).unwrap();
+        Encryption::encrypt(&vec![dir_path.canonicalize().unwrap()], None, None, false, false, &[], 0).unwrap();
 
         // Delete the original files before extracting to verify recreation
         fs::remove_dir_all(&dir_path).unwrap();
@@ -1603,7 +1611,7 @@ mod tests {
         
         // Decrypt and rebuild archived directory
         let archive_path = dir_path.with_extension(ENCRYPTED_FILE_EXT);
-        Decryption::decrypt(&vec![archive_path.clone()], None, None, false, false).unwrap();
+        Decryption::decrypt(&vec![archive_path.clone()], None, None, 0, false).unwrap();
 
         // Verify structure is fully recreated
         assert!(dir_path.exists());
@@ -1622,25 +1630,25 @@ mod tests {
         // With output directory and list-archive mode - no output should be created
         let out_dec_dir1 = path::absolute(PathBuf::from("test_cc_dec_dir1")).unwrap();
         let _ = fs::remove_dir_all(&out_dec_dir1);
-        Decryption::decrypt(&vec![archive_path.clone()], Some(&out_dec_dir1), None, false, true).unwrap();
+        Decryption::decrypt(&vec![archive_path.clone()], Some(&out_dec_dir1), None, 0, true).unwrap();
         assert!(!out_dec_dir1.exists());
         assert!(!out_dec_dir1.join(&file1).exists());
 
         // With output directory and without list-archive mode - output should be created
-        Decryption::decrypt(&vec![archive_path.clone()], Some(&out_dec_dir1), None, false, false).unwrap();
+        Decryption::decrypt(&vec![archive_path.clone()], Some(&out_dec_dir1), None, 0, false).unwrap();
         assert!(out_dec_dir1.exists());
         assert!(out_dec_dir1.join(&file1).exists());
         assert_eq!(fs::read(out_dec_dir1.join(&file1)).unwrap(), data1);
 
         // With output directory, with split, check exclusion of output archive files 
         let out_enc_dir = &dir_path; 
-        Encryption::encrypt(&vec![dir_path.canonicalize().unwrap()], Some(&out_enc_dir.canonicalize().unwrap()), None, false, false, &[1000,10000], false).unwrap();
+        Encryption::encrypt(&vec![dir_path.canonicalize().unwrap()], Some(&out_enc_dir.canonicalize().unwrap()), None, false, false, &[1000,10000], 0).unwrap();
         
         let archive_path2 = out_enc_dir.join(&dir_path).with_extension(SPLIT_ENC_FILE_EXT);
         assert!(archive_path2.exists());
         let out_dec_dir2 = path::absolute(PathBuf::from("test_cc_dec_dir2")).unwrap();
         let _ = fs::remove_dir_all(&out_dec_dir2);
-        Decryption::decrypt(&vec![archive_path2.clone()], Some(&out_dec_dir2), None, false, false).unwrap();
+        Decryption::decrypt(&vec![archive_path2.clone()], Some(&out_dec_dir2), None, 0, false).unwrap();
         
         // Verify structure is fully recreated
         assert!(out_dec_dir2.join(&dir_path).exists());
@@ -1686,7 +1694,7 @@ mod tests {
         }
 
         println!("=== Encryption ===");
-        Encryption::encrypt(&files, None, None, true, false, &[], false).unwrap();
+        Encryption::encrypt(&files, None, None, true, false, &[], 0).unwrap();
         
         // verify keys are not reused: salts and encrypted headers of files must be different
         let e1 = fs::read(file1.with_added_extension(ENCRYPTED_FILE_EXT)).unwrap();
@@ -1697,7 +1705,7 @@ mod tests {
 
         println!();
         println!("=== Decryption ===");
-        Decryption::decrypt(&files_enc, Some(&out_dec_dir), None, false, false).unwrap();
+        Decryption::decrypt(&files_enc, Some(&out_dec_dir), None, 0, false).unwrap();
         
         // verify decrypted data
         for (i, f) in files.iter().enumerate() {

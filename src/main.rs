@@ -9,10 +9,12 @@ use cryptcrypt::Result;
 
 #[derive(Parser)]
 #[command(version, about, verbatim_doc_comment, long_about = None)]
+#[command(after_help =
+"If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
+With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
+If a file ending in .c00 is decrypted, the whole split series will be read."
+)]
 /// Application for encryption and decryption of files or directories.
-/// If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
-/// With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
-/// If a file ending in .c00 is decrypted, the whole split series will be read.
 struct Args {
     /// Decrypt input (with extension '.cce' or for split series '.c00')
     #[arg(short, long, default_value_t = false)]
@@ -35,13 +37,13 @@ struct Args {
       value_parser = |s: &str| { let cfg = Config::new().with_binary(); cfg.parse_size(s) })]
     split: Vec<u64>,
 
-    /// Additional USB security key/FIDO authenticator to supplement the password, automatically detected on decryption
+    /// Additional FIDO authenticator to supplement the password, automatically requested on decryption
     #[arg(short, long)]
     usb_key: bool,
     
-    /// Show details about operations
-    #[arg(short, long, default_value_t = false)]
-    verbose: bool,
+    /// Show details about operations (-v: progress, file checksum; -vv: header, archive files)
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
 
     /// Compress data before encryption, automatically detected on decryption
     #[arg(short = 'z', long, default_value_t = false)]

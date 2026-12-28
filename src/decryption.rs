@@ -378,7 +378,7 @@ impl Decryption {
     /// - `filepaths_in`: Paths to encrypted input files (must end with `.cce` or `.c00`)
     /// - `dirpath_out`: Option path to an output directory. If `None`, the current working directory is used.
     /// - `keyfilepath`: Optional path to an additional key file
-    /// - `verbose`: Verbose output
+    /// - `verbose_level`: Verbose level of output
     /// - `list_archive`: List contents of archive
     ///
     /// # Returns
@@ -386,7 +386,7 @@ impl Decryption {
     /// - `Err` for invalid extensions, missing or mismatched key material, unsupported
     ///   format versions, failed USB-key interaction, corrupted headers or payloads,
     ///   and any I/O or write failure.
-    pub fn decrypt(filepaths_in: &Vec<PathBuf>, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, verbose: bool, list_archive: bool) -> Result<()> {
+    pub fn decrypt(filepaths_in: &Vec<PathBuf>, dirpath_out: Option<&PathBuf>, keyfilepath: Option<&PathBuf>, verbose_level: u8, list_archive: bool) -> Result<()> {
         let mut key_builder = KeyBuilder::new(false);
 
         // ask for password before read/create keyfile, hence execution would be stopped before useless password is entered
@@ -481,7 +481,7 @@ impl Decryption {
 
             filepath_out = output_dir.join(filepath_out);
 
-            if verbose {
+            if verbose_level == 2 {
                 println!("--------------------------");
                 println!("File format version: {}", file_format_version);
                 println!("Keyfile:             {}", enc_header_params.keyfile);
@@ -503,18 +503,26 @@ impl Decryption {
                 let dirpath_out_absolute = dirpath_out.map(|p| 
                     if p.exists() { p.canonicalize() } else { Ok(p.to_path_buf()) }
                 ).transpose()?;         
-                Box::new( ArchiveWrite::new(dirpath_out_absolute, verbose, list_archive) )
+                Box::new( ArchiveWrite::new(dirpath_out_absolute, verbose_level == 2, list_archive) )
             } else {
                 Box::new( WriteOutput::new(filepath_out, vec![], false)? )
             };
 
+            // show progress indicator if
+            //   - archive: no list mode and -v
+            //   - file: -v, -vv
+            let show_progress_indication = if enc_header_params.archive {
+                verbose_level == 1 && !list_archive
+            } else {
+                verbose_level >= 1
+            };
             let crypt_cfg = CryptConfig {
                 cipher_cha: cipher_body_cha, 
                 cipher_aes: cipher_body_aes, 
                 compress: enc_header_params.compress, 
                 more_associated_data: enc_header_params.file_id.to_vec()
             }; 
-            let crypt_io = CryptIo::new(enc_header_params.archive && (verbose || list_archive));
+            let crypt_io = CryptIo::new(show_progress_indication);
             crypt_io.io_chunks(&crypt_cfg, Self::decrypt_pipe, read_input, write_output)?;
         }
         Ok(())
@@ -551,11 +559,11 @@ mod tests {
         let filepath_in = path::absolute(PathBuf::from("test_dec.cce")).unwrap();
         let data = vec![0xa5; HEADER_SIZE + CHA_NONCE_SIZE + CHA_TAG_SIZE + AES_NONCE_SIZE + AES_TAG_SIZE - 1];
         fs::write(&filepath_in, &data).unwrap();
-        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, false, false).is_err());
+        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, 0, false).is_err());
 
         // empty .cce-file
         fs::write(&filepath_in, []).unwrap();
-        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, false, false).is_err());
+        assert!(Decryption::decrypt(&vec![filepath_in.clone()], None, None, 0, false).is_err());
 
         // cleanup
         let _ = fs::remove_file(&filepath_in);

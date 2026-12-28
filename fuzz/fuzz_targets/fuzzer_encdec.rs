@@ -79,10 +79,10 @@ fuzz_target!(|arb_in: FuzzInput| {
     }
 
     // encrypt data and decrypt its output 
-    Encryption::encrypt(&vec![path_in.clone()], Some(&base_dir), filepath_key.as_ref(), false, arb_in.compress, &arb_in.split, false).unwrap();
+    Encryption::encrypt(&vec![path_in.clone()], Some(&base_dir), filepath_key.as_ref(), false, arb_in.compress, &arb_in.split, 0).unwrap();
     
     let path_extract = base_dir.join( PathBuf::from(format!("out{:x}{:x}", random, now)) );
-    Decryption::decrypt(&vec![filepath_out.clone()], Some(&path_extract), filepath_key.as_ref(), false, false).unwrap();
+    Decryption::decrypt(&vec![filepath_out.clone()], Some(&path_extract), filepath_key.as_ref(), 0, false).unwrap();
 
     
     // clean up, delete files

@@ -310,17 +310,17 @@ pub struct CryptConfig {
 /// Struct for common cryptographic I/O operations
 pub struct CryptIo {
     /// do not show progress indication
-    hide_progress_indication: bool,
+    show_progress_indication: bool,
 }
 
 impl CryptIo {
-    pub fn new(hide_progress_indication: bool) -> Self {
-        let hide_progress_indication = if cfg!(fuzzing) {
-            true
+    pub fn new(show_progress_indication: bool) -> Self {
+        let show_progress_indication = if cfg!(fuzzing) {
+            false
         } else {
-            hide_progress_indication
+            show_progress_indication
         };
-        Self {hide_progress_indication}
+        Self {show_progress_indication}
     }
 
     /// Processes a stream of input chunks through a parallel crypto pipeline and writes the ordered output.
@@ -387,14 +387,14 @@ impl CryptIo {
             if tx_in.send((buf_in, chunk_count, final_chunk)).is_err() { break }
             
             // show progress
-            if !self.hide_progress_indication && chunk_count.is_multiple_of(256) {
+            if self.show_progress_indication && chunk_count.is_multiple_of(256) {
                 print!(".");
                 io::stdout().flush()?;
             }
 
             chunk_count += 1;
         }
-        if !self.hide_progress_indication {
+        if self.show_progress_indication {
             println!();
         }
 

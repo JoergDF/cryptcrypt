@@ -44,9 +44,6 @@ you should encrypt the data again with another USB security key.
 
 ```
 Application for encryption and decryption of files or directories.
-If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
-With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
-If a file ending in .c00 is decrypted, the whole split series will be read.
 
 Usage: cryptcrypt [OPTIONS] <FILES_OR_DIRECTORIES>...
 
@@ -59,11 +56,15 @@ Options:
   -l, --list-archive       List elements of an archive, do not create its elements
   -o, --out-dir <OUT_DIR>  Output directory, it is created if it does not exist
   -s, --split <SPLIT>      Split encrypted data into pieces of binary byte sizes (e.g. 2g,3g,1g) [G|g|M|m|K|k]
-  -u, --usb-key            Additional USB security key/FIDO authenticator to supplement the password, automatically detected on decryption
-  -v, --verbose            Show details about operations
+  -u, --usb-key            Additional FIDO authenticator to supplement the password, automatically requested on decryption
+  -v, --verbose...         Show details about operations (-v: progress, file checksum; -vv: header, archive files)
   -z, --compress           Compress data before encryption, automatically detected on decryption
   -h, --help               Print help
   -V, --version            Print version
+
+If no option is given, input is encrypted. Providing a directory creates an encrypted archive.
+With option -s the encrypted output is split into files with extensions .c00, .c01, .c02, ...
+If a file ending in .c00 is decrypted, the whole split series will be read.
 ```
 
 ### Build from source
