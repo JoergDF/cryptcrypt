@@ -44,5 +44,5 @@ jobs:
         run: cargo build -r
       - name: Lint
         run: cargo clippy -r --all-targets --all-features -- -Dwarnings
-      - name: Run unit tests
+      - name: Run tests
         run: cargo test -r
