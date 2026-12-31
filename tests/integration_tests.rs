@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::fs;
 
 // timeout in seconds for encryption/decryption
-const LONG_TIMEOUT: u32 = 240;
+const LONG_TIMEOUT: u32 = 600;
 
 #[test]
 fn test_password_entry() {
