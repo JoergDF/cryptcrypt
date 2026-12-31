@@ -91,7 +91,7 @@ pub fn run(args: Args) -> Result<()> {
     let keyfilepath = args.keyfile.map(path::absolute).transpose()?;
     let output_dir = args.out_dir.map(path::absolute).transpose()?;
 
-    if args.decrypt {
+    if args.decrypt || args.list_archive {
         Decryption::decrypt(&filepaths, output_dir.as_ref(), keyfilepath.as_ref(), args.verbose, args.list_archive)?;
     } else {
         Encryption::encrypt(&filepaths, output_dir.as_ref(), keyfilepath.as_ref(), args.usb_key, args.compress, &args.split, args.verbose)?;

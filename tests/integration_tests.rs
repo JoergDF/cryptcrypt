@@ -321,7 +321,6 @@ fn test_verbose_verbose_list() {
     let _ = fs::remove_dir_all(test_dir);
 
     let mut cmd = Command::new(executable_path);
-    cmd.arg("-d");
     cmd.arg("-l");
     cmd.arg(test_dir_enc.clone());
 
