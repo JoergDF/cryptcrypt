@@ -658,7 +658,7 @@ mod tests {
     use std::fs;
     use std::path;
     use secrecy::{ExposeSecret, ExposeSecretMut, SecretSlice};
-     use aes_gcm_siv::KeyInit;
+    use aes_gcm_siv::KeyInit;
     use crate::decryption::Decryption;
 
     #[test]
