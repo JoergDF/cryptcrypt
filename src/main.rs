@@ -16,8 +16,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            //eprintln!("Error: {}", e);
-            println!("Error: {}", e);
+            eprintln!("Error: {}", e);
             ExitCode::FAILURE
         }
     }

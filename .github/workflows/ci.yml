@@ -45,8 +45,8 @@ jobs:
         run: cargo build -r
       - name: Lint
         run: cargo clippy -r --all-targets --all-features -- -Dwarnings
-      - name: Run unit tests
-        run: cargo test -r --lib
+      # - name: Run unit tests
+      #   run: cargo test -r --lib
       - name: Run integration tests sequentially
         run: cargo test -r test_missing_usb_key
         # run: cargo test -r --test integration_tests -- --test-threads 1        

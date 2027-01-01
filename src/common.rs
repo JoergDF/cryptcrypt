@@ -333,11 +333,13 @@ impl KeyBuilder {
             print!("Try again? [Y/n] ");
             io::stdout().flush()?;
             let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-            match input.trim().to_lowercase().as_str() {
-                "y" | "" => return Ok(true),
-                     "n" => return Ok(false),
-                       _ => println!("Please enter 'y' or 'n'."),
+            let byte_count = io::stdin().read_line(&mut input)?;
+            if byte_count > 0 {
+                match input.trim().to_lowercase().as_str() {
+                    "y" | "" => return Ok(true),
+                        "n" => return Ok(false),
+                        _ => println!("Please enter 'y' or 'n'."),
+                }
             }
         }
     }
