@@ -121,8 +121,8 @@ fn test_missing_usb_key() {
 
     // p.expect("Error: FIDO authenticator missing").unwrap();
     // p.expect("Try again? [Y/n]").unwrap();
-    p.expect(Regex(r"Error:.*FIDO authenticator missing")).unwrap();
-    p.expect(Regex(r"Try again\? \[Y/n\]")).unwrap();
+    p.expect(Regex(r"Error:.*FIDO authenticator missing.*\r?\n")).unwrap();
+    p.expect(Regex(r"Try again\? \[Y/n\] ")).unwrap();
     p.send_line("y").unwrap();
 
     p.expect("Error: FIDO authenticator missing").unwrap();
