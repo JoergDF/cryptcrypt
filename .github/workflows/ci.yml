@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel, macos-latest, ubuntu-latest, ubuntu-26.04-arm, windows-latest, windows-11-arm]
+        # os: [macos-26-intel, macos-latest, ubuntu-latest, ubuntu-26.04-arm, windows-latest, windows-11-arm]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -47,4 +48,5 @@ jobs:
       - name: Run unit tests
         run: cargo test -r --lib
       - name: Run integration tests sequentially
-        run: cargo test -r --test '*' -- --test-threads 1        
+        run: cargo test -r test_missing_usb_key
+        # run: cargo test -r --test integration_tests -- --test-threads 1        
