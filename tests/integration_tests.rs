@@ -111,7 +111,7 @@ fn test_missing_usb_key() {
     let mut p = Session::spawn(cmd).unwrap();
 
     // set a timeout so test doesn't hang forever on unexpected output
-    p.set_expect_timeout(Some(Duration::from_secs(LONG_TIMEOUT.into())));
+    p.set_expect_timeout(Some(Duration::from_secs(10)));
 
     p.expect("Enter password:").unwrap();
     p.send_line("test-it").unwrap();
@@ -120,9 +120,7 @@ fn test_missing_usb_key() {
     p.send_line("test-it").unwrap();
 
     p.expect("Error: FIDO authenticator missing").unwrap();
-    p.expect("Try again? [Y/n] ").unwrap();
-    // p.expect(Regex(r"Error:.*FIDO authenticator missing.*\r?\n")).unwrap();
-    // p.expect(Regex(r"Try again\? \[Y/n\] ")).unwrap();
+    p.expect("Try again? [Y/n]").unwrap();
     p.send_line("y").unwrap();
     
 
@@ -151,7 +149,7 @@ fn test_missing_usb_key() {
     }
     #[cfg(windows)]
     {
-        assert_eq!(p.get_process().wait(Some(LONG_TIMEOUT * 1000)).unwrap(), 1);
+        assert_eq!(p.get_process().wait(Some(10000)).unwrap(), 1);
     }
 
     // cleanup
